@@ -1,0 +1,26 @@
+# default-deny-all.yaml
+# Blocks all ingress and egress traffic in the namespace.
+# Apply this FIRST before adding any allow rules.
+#
+# This is a blanket deny — no pod can send or receive traffic
+# until an explicit NetworkPolicy permits it.
+#
+# Apply to each namespace that should be microsegmented:
+#   kubectl apply -f network-policies/default-deny-all.yaml -n production
+#   kubectl apply -f network-policies/default-deny-all.yaml -n staging
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: production   # change to your target namespace
+  labels:
+    app.kubernetes.io/managed-by: kubectl
+    security.io/type: default-deny
+  annotations:
+    description: "Blocks all ingress and egress. Apply this first, then add explicit allow policies."
+spec:
+  podSelector: {}    # {} selects ALL pods in the namespace
+  policyTypes:
+  - Ingress
+  - Egress

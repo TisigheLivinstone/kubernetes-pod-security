@@ -1,0 +1,97 @@
+# compliant-deployment.yaml
+# A deployment spec that fully complies with the restricted Pod Security profile.
+# Use this as a reference when updating existing deployments.
+#
+# Pod Security Standards — restricted profile requirements:
+#   - runAsNonRoot: true
+#   - runAsUser: non-zero UID
+#   - seccompProfile: RuntimeDefault or Localhost
+#   - allowPrivilegeEscalation: false
+#   - capabilities: drop ALL
+#   - No hostNetwork, hostPID, hostIPC
+#   - No privileged containers
+#
+# Additional hardening applied on top of restricted (not part of PSS restricted itself):
+#   - readOnlyRootFilesystem: true  ← extra hardening, not a PSS restricted requirement
+#
+# If readOnlyRootFilesystem causes your application to crash, mount an emptyDir
+# volume for the directories your application writes to (e.g. /tmp, /var/run).
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: production
+  labels:
+    app: api
+    app.kubernetes.io/managed-by: kubectl
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      # Disable token automounting — this pod never calls the Kubernetes API
+      automountServiceAccountToken: false
+
+      # Pod-level security context
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000          # non-root UID
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault   # uses the container runtime's default seccomp profile
+
+      containers:
+      - name: api
+        image: YOUR_ACCOUNT_ID.dkr.ecr.eu-west-1.amazonaws.com/api:latest
+        ports:
+        - containerPort: 3000
+
+        # Container-level security context
+        securityContext:
+          allowPrivilegeEscalation: false   # cannot gain more privileges than parent process
+          readOnlyRootFilesystem: true       # cannot write to container filesystem
+          capabilities:
+            drop: ["ALL"]                    # drop every Linux capability
+
+        resources:
+          requests:
+            cpu: "250m"
+            memory: "256Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+
+        # If readOnlyRootFilesystem causes issues, mount writable volumes
+        # for directories the application legitimately needs to write to
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp           # common — Node.js, temp files
+        - name: run
+          mountPath: /var/run       # common — pid files
+
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 3000
+          initialDelaySeconds: 10
+          periodSeconds: 15
+
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 3000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+
+      volumes:
+      - name: tmp
+        emptyDir: {}    # temporary in-memory filesystem — wiped on pod restart
+      - name: run
+        emptyDir: {}

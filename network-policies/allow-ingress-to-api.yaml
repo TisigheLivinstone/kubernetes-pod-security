@@ -1,0 +1,34 @@
+# allow-ingress-to-api.yaml
+# Allows the ingress controller (in ingress-nginx namespace) to send
+# traffic to API pods in the production namespace.
+#
+# Without this policy, the ingress controller cannot reach the API pods
+# after the default-deny-all policy is applied.
+#
+# Apply after default-deny-all:
+#   kubectl apply -f network-policies/allow-ingress-to-api.yaml
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-to-api
+  namespace: production
+  labels:
+    app.kubernetes.io/managed-by: kubectl
+    security.io/type: allow
+  annotations:
+    description: "Allows ingress controller to reach API pods on port 3000."
+spec:
+  podSelector:
+    matchLabels:
+      app: api           # applies only to pods with app=api label
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx   # only from this namespace
+    ports:
+    - protocol: TCP
+      port: 3000

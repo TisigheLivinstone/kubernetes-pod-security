@@ -1,0 +1,109 @@
+name: Weekly Pod Security Audit
+
+on:
+  schedule:
+    - cron: "0 8 * * 1"   # every Monday at 8am UTC
+  workflow_dispatch:
+
+jobs:
+  audit:
+    name: Audit pod security posture
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Configure kubectl
+        run: |
+          aws eks update-kubeconfig \
+            --name ${{ secrets.EKS_CLUSTER_NAME }} \
+            --region ${{ secrets.AWS_REGION }}
+
+      - name: Check Pod Security labels
+        id: pss
+        run: |
+          ENFORCE=$(kubectl get namespace production \
+            -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')
+          if [ "$ENFORCE" = "restricted" ]; then
+            echo "pss_status=PASSED" >> $GITHUB_OUTPUT
+          else
+            echo "pss_status=FAILED" >> $GITHUB_OUTPUT
+            echo "::error::Pod Security enforce label is missing or not restricted (got: $ENFORCE)"
+          fi
+
+      - name: Check for privileged pods
+        id: privileged
+        run: |
+          PRIVILEGED=$(kubectl get pods --all-namespaces -o json | \
+            jq '[.items[] |
+              select(
+                .spec.containers[].securityContext.privileged == true
+              ) |
+              .metadata.namespace + "/" + .metadata.name
+            ] | length')
+          echo "privileged_count=$PRIVILEGED" >> $GITHUB_OUTPUT
+          if [ "$PRIVILEGED" -gt 0 ]; then
+            echo "::warning::Found $PRIVILEGED privileged pods"
+          fi
+
+      - name: Check Network Policies exist
+        id: netpol
+        run: |
+          DENY=$(kubectl get networkpolicy default-deny-all -n production \
+            -o jsonpath='{.metadata.name}' 2>/dev/null || echo "missing")
+          if [ "$DENY" = "default-deny-all" ]; then
+            echo "netpol_status=PASSED" >> $GITHUB_OUTPUT
+          else
+            echo "netpol_status=FAILED" >> $GITHUB_OUTPUT
+            echo "::error::default-deny-all NetworkPolicy is missing from production namespace"
+          fi
+
+      - name: Post to Slack
+        if: always()
+        uses: slackapi/slack-github-action@v1.26.0
+        with:
+          payload: |
+            {
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "${{ steps.pss.outputs.pss_status == 'PASSED' && steps.netpol.outputs.netpol_status == 'PASSED' && '✅' || '🚨' }} Weekly Pod Security Audit"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Pod Security (restricted)*\n${{ steps.pss.outputs.pss_status }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Privileged pods*\n${{ steps.privileged.outputs.privileged_count }} found"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Network Policy (default-deny)*\n${{ steps.netpol.outputs.netpol_status }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Run*\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View details>"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
